@@ -58,6 +58,8 @@
     <string name="screen_clip_service_enabled">Enabled</string>
     <!-- State of the screen clip accessibility service when it is disabled -->
     <string name="screen_clip_service_disabled">Disabled, tap to turn it on</string>
+    <!-- State of the screen clip accessibility service when it is turned on in system settings but not running -->
+    <string name="screen_clip_service_enabled_not_bound">On in system settings, but not running. Tap, then toggle it off and on there</string>
     <!-- Option for how long the edge handle has to be held before it can be dragged -->
     <string name="screen_clip_hold_title">Hold to move the handle</string>
     <!-- Option for the width of the edge handle -->

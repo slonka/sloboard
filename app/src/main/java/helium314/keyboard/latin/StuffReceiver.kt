@@ -192,7 +192,7 @@ class StuffReceiver(latinIME: LatinIME) {
                 // method).
                 if (Intent.ACTION_USER_UNLOCKED == action) {
                     val myPid = Process.myPid()
-                    Log.i(TAG, "Killing my process: pid=$myPid")
+                    Log.w(TAG, "Killing my process: pid=$myPid")
                     Process.killProcess(myPid)
                 } else {
                     Log.e(TAG, "Unexpected intent $intent")

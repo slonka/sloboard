@@ -298,6 +298,10 @@ class ClipboardHistoryView @JvmOverloads constructor(
         else clipboardAdapter.notifyItemRangeRemoved(position, count)
     }
 
+    override fun onClipsReloaded() {
+        clipboardAdapter.notifyDataSetChanged()
+    }
+
     override fun onClipMoved(oldPosition: Int, newPosition: Int) {
         if (clipboardAdapter.isFiltered) clipboardAdapter.notifyDataSetChanged()
         else {

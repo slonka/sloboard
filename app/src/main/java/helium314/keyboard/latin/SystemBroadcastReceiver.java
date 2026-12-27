@@ -79,7 +79,7 @@ public final class SystemBroadcastReceiver extends BroadcastReceiver {
                 && UncachedInputMethodManagerUtils.isThisImeCurrent(context, imm);
         if (!isCurrentImeOfCurrentUser) {
             final int myPid = Process.myPid();
-            Log.i(TAG, "Killing my process: pid=" + myPid);
+            Log.w(TAG, "Killing my process: pid=" + myPid);
             Process.killProcess(myPid);
         }
     }

@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Process
 import android.os.SystemClock
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -27,6 +28,7 @@ class ClipboardDao private constructor(private val db: Database) {
         fun onClipInserted(position: Int)
         fun onClipsRemoved(position: Int, count: Int)
         fun onClipMoved(oldPosition: Int, newPosition: Int)
+        fun onClipsReloaded() {}
     }
 
     var listener: Listener? = null
@@ -34,8 +36,18 @@ class ClipboardDao private constructor(private val db: Database) {
     // we clean up old clips when a new clip is added, but not too frequently
     private var lastClearOldClips = 0L
 
-    // cache is loaded at start and never dropped
-    private val cache = mutableListOf<ClipboardHistoryEntry>().apply {
+    private val cache = mutableListOf<ClipboardHistoryEntry>()
+
+    private var lastDataVersion = -1L
+
+    init {
+        cache.addAll(loadAll())
+        cache.sort()
+        lastDataVersion = currentDataVersion()
+    }
+
+    private fun loadAll(): List<ClipboardHistoryEntry> {
+        val entries = mutableListOf<ClipboardHistoryEntry>()
         db.readableDatabase.query(
             TABLE,
             arrayOf(COLUMN_ID, COLUMN_TIMESTAMP, COLUMN_PINNED, COLUMN_TEXT, COLUMN_FILE, COLUMN_MIME_TYPE),
@@ -43,10 +55,10 @@ class ClipboardDao private constructor(private val db: Database) {
             null,
             null,
             null,
-            "$COLUMN_PINNED, $COLUMN_TIMESTAMP DESC" // was only relevant in the initial approach of using a cursor instead of a cache
+            "$COLUMN_PINNED, $COLUMN_TIMESTAMP DESC"
         ).use {
             while (it.moveToNext()) {
-                add(ClipboardHistoryEntry(
+                entries.add(ClipboardHistoryEntry(
                     it.getLong(0),
                     it.getLong(1),
                     it.getInt(2) != 0,
@@ -56,44 +68,70 @@ class ClipboardDao private constructor(private val db: Database) {
                 ))
             }
         }
-        sort()
+        return entries
     }
 
-    fun addClip(timestamp: Long, pinned: Boolean, text: String) = synchronized(this) {
-        clearOldClips()
-        val existingIndex = cache.indexOfFirst { it.text == text }
-        if (existingIndex >= 0 && cache[existingIndex].timeStamp == timestamp)
-            return@synchronized // nothing to do
-        if (existingIndex >= 0) {
-            updateTimestampAt(existingIndex, timestamp)
-            return@synchronized
+    private fun currentDataVersion(): Long = try {
+        db.readableDatabase.rawQuery("PRAGMA data_version", null).use {
+            if (it.moveToFirst()) it.getLong(0) else -1L
         }
-        insertNewEntry(timestamp, pinned, text, null, null, null)
+    } catch (t: Throwable) {
+        Log.w(TAG, "data_version check failed", t)
+        -1L
     }
 
-    fun addClipUri(timestamp: Long, pinned: Boolean, uri: Uri, description: ClipDescription, context: Context) = synchronized(this) {
-        clearOldClips()
-        val extension = if (description.mimeTypeCount == 0) ""
-            else ".${MimeTypeMap.getSingleton().getExtensionFromMimeType(description.getMimeType(0))}"
-        val tempFile = File(context.filesDir, "temp_clip")
-        tempFile.delete()
-        runCatching { FileUtils.copyContentUriToNewFile(uri, context, tempFile) }.onFailure { return@synchronized }
+    fun reloadIfStale() {
+        val version = currentDataVersion()
+        if (version < 0 || version == lastDataVersion) return
+        val entries = try {
+            loadAll()
+        } catch (t: Throwable) {
+            Log.w(TAG, "clipboard cache reload failed", t)
+            return
+        }
+        lastDataVersion = version
+        cache.clear()
+        cache.addAll(entries)
+        cache.sort()
+        listener?.onClipsReloaded()
+    }
 
-        // we set the file name to the sha256 of the content to have virtually unique names and an easy way to find duplicates
-        val sha256 = ChecksumCalculator.checksum(tempFile)
-        val file = File(clipFilesDir, sha256 + extension)
-
-        val existingIndex = cache.indexOfFirst { it.filename == file.name }
-        if (existingIndex >= 0) {
-            if (cache[existingIndex].timeStamp != timestamp)
+    fun addClip(timestamp: Long, pinned: Boolean, text: String) {
+        reloadIfStale()
+        synchronized(this) {
+            clearOldClips()
+            val existingIndex = cache.indexOfFirst { it.text == text }
+            if (existingIndex >= 0 && cache[existingIndex].timeStamp == timestamp)
+                return@synchronized
+            if (existingIndex >= 0) {
                 updateTimestampAt(existingIndex, timestamp)
-            tempFile.delete()
-            return@synchronized
+                return@synchronized
+            }
+            insertNewEntry(timestamp, pinned, text, null, null, null)
         }
-        tempFile.renameTo(file)
-        // we could try getting a thumbnail using context.contentResolver.loadThumbnail(uri, Size(a, b), null)
-        // but currently we don't cache them anyway, so no use for that
-        insertNewEntry(timestamp, pinned, description.label?.toString(), file.name, description.getMimeTypes(), context)
+    }
+
+    fun addClipUri(timestamp: Long, pinned: Boolean, uri: Uri, description: ClipDescription, context: Context) {
+        reloadIfStale()
+        synchronized(this) {
+            clearOldClips()
+            val extension = if (description.mimeTypeCount == 0) ""
+                else ".${MimeTypeMap.getSingleton().getExtensionFromMimeType(description.getMimeType(0))}"
+            val tempFile = File(context.filesDir, "temp_clip_${Process.myPid()}_${System.nanoTime()}")
+            tempFile.delete()
+            runCatching { FileUtils.copyContentUriToNewFile(uri, context, tempFile) }.onFailure { return@synchronized }
+            val sha256 = ChecksumCalculator.checksum(tempFile)
+            val file = File(clipFilesDir, sha256 + extension)
+            val existingIndex = cache.indexOfFirst { it.filename == file.name }
+            if (existingIndex >= 0) {
+                if (cache[existingIndex].timeStamp != timestamp)
+                    updateTimestampAt(existingIndex, timestamp)
+                tempFile.delete()
+                return@synchronized
+            }
+            tempFile.renameTo(file)
+            insertNewEntry(timestamp, pinned, description.label?.toString(), file.name, description.getMimeTypes(), context)
+        }
     }
 
     // keep pinned and the first non-pinned, others can be deleted
@@ -133,6 +171,7 @@ class ClipboardDao private constructor(private val db: Database) {
 
     /** only public for restoring backups */
     fun insertNewEntry(timestamp: Long, pinned: Boolean, text: String?, filename: String?, mimeTypes: List<String>?, context: Context?) {
+        reloadIfStale()
         val cv = ContentValues(5)
         cv.put(COLUMN_TIMESTAMP, timestamp)
         cv.put(COLUMN_PINNED, pinned)
@@ -161,38 +200,60 @@ class ClipboardDao private constructor(private val db: Database) {
         db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null)
     }
 
-    fun isPinned(index: Int) = cache[index].isPinned
+    fun isPinned(index: Int): Boolean {
+        reloadIfStale()
+        return cache[index].isPinned
+    }
 
-    fun getAt(index: Int) = cache[index]
+    fun getAt(index: Int): ClipboardHistoryEntry {
+        reloadIfStale()
+        return cache[index]
+    }
 
-    fun get(id: Long) = cache.first { it.id == id }
+    fun get(id: Long): ClipboardHistoryEntry {
+        reloadIfStale()
+        return cache.first { it.id == id }
+    }
 
-    fun getAll(): List<ClipboardHistoryEntry> = cache
+    fun getAll(): List<ClipboardHistoryEntry> {
+        reloadIfStale()
+        return cache
+    }
 
-    fun count() = cache.size
+    fun count(): Int {
+        reloadIfStale()
+        return cache.size
+    }
 
-    fun sort() = cache.sort()
+    fun sort() {
+        reloadIfStale()
+        cache.sort()
+    }
 
-    fun togglePinned(id: Long) = synchronized(this) {
-        val entry = cache.first { it.id == id }
-        entry.isPinned = !entry.isPinned
-        entry.timeStamp = System.currentTimeMillis()
-        if (listener != null) {
-            val oldPos = cache.indexOf(entry)
-            cache.sort()
-            val newPos = cache.indexOf(entry)
-            listener?.onClipMoved(oldPos, newPos)
-        } else {
-            cache.sort()
+    fun togglePinned(id: Long) {
+        reloadIfStale()
+        synchronized(this) {
+            val entry = cache.first { it.id == id }
+            entry.isPinned = !entry.isPinned
+            entry.timeStamp = System.currentTimeMillis()
+            if (listener != null) {
+                val oldPos = cache.indexOf(entry)
+                cache.sort()
+                val newPos = cache.indexOf(entry)
+                listener?.onClipMoved(oldPos, newPos)
+            } else {
+                cache.sort()
+            }
+            val cv = ContentValues(2)
+            cv.put(COLUMN_PINNED, entry.isPinned)
+            cv.put(COLUMN_TIMESTAMP, entry.timeStamp)
+            db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null)
         }
-        val cv = ContentValues(2)
-        cv.put(COLUMN_PINNED, entry.isPinned)
-        cv.put(COLUMN_TIMESTAMP, entry.timeStamp)
-        db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null)
     }
 
     // RecyclerView initiates this, so we don't call listener (or we'll get an IndexOutOfRangeException from RecyclerView)
     fun deleteClipAt(index: Int) {
+        reloadIfStale()
         delete(listOf(cache[index]))
     }
 
@@ -200,10 +261,14 @@ class ClipboardDao private constructor(private val db: Database) {
         if (entries.isEmpty()) return@synchronized
         cache.removeAll(entries)
         db.writableDatabase.delete(TABLE, "$COLUMN_ID IN (${entries.joinToString(",") { it.id.toString() }})", null)
-        entries.forEach { if (it.filename != null) File(clipFilesDir, it.filename).delete() }
+        entries.forEach {
+            if (it.filename != null && cache.none { entry -> entry.filename == it.filename })
+                File(clipFilesDir, it.filename).delete()
+        }
     }
 
     fun clearOldClips(now: Boolean = false) {
+        reloadIfStale()
         if (listener != null)
             return // never clear when clipboard is visible
         if (!now && lastClearOldClips > SystemClock.elapsedRealtime() - 5 * 1000)
@@ -218,6 +283,7 @@ class ClipboardDao private constructor(private val db: Database) {
     }
 
     fun clearNonPinned() {
+        reloadIfStale()
         val indicesToRemove = mutableListOf<Int>()
         cache.forEachIndexed { idx, clip ->
             if (!clip.isPinned)
@@ -230,6 +296,7 @@ class ClipboardDao private constructor(private val db: Database) {
     }
 
     fun clear() {
+        reloadIfStale()
         if (count() == 0) return
         cache.clear()
         listener?.onClipsRemoved(0, count())
@@ -237,6 +304,7 @@ class ClipboardDao private constructor(private val db: Database) {
     }
 
     fun cleanupFiles(prefs: SharedPreferences) {
+        reloadIfStale()
         if (!prefs.getBoolean(Settings.PREF_CLIPBOARD_USE_FILES, Defaults.PREF_CLIPBOARD_USE_FILES)) {
             delete(cache.filter { it.filename != null && !it.isPinned })
             return
@@ -247,7 +315,9 @@ class ClipboardDao private constructor(private val db: Database) {
         val entries = cache.filter { it.filename != null }
         val enames = entries.mapTo(HashSet()) { it.filename }
 
-        val filesToRemove = files.filter { it.name !in enames }
+        val filesToRemove = files.filter {
+            it.name !in enames && it.lastModified() < System.currentTimeMillis() - 60_000L
+        }
         val entriesToRemove = entries.filter { it.filename!! !in fnames }
         if (filesToRemove.isEmpty() && entriesToRemove.isEmpty()) {
             deleteIfSizeExceeded(prefs)

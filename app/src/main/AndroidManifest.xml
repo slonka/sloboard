@@ -56,6 +56,7 @@ SPDX-License-Identifier: Apache-2.0 AND GPL-3.0-only
         <service android:name="helium314.keyboard.capture.CaptureService"
                  android:label="@string/screen_clip_service_label"
                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                 android:process=":capture"
                  android:exported="true">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

@@ -29,6 +29,8 @@ class App : Application() {
         DebugFlags.init(this) // needed by several other inits, so do it first
         Log.initPersistentLog(filesDir)
 
+        if (applicationInfo.processName == packageName + CAPTURE_PROCESS_SUFFIX) return
+
         val scope = CoroutineScope(Dispatchers.Default)
         // other inits can be in parallel, except what depends on SubtypeSettings
         val jobs = listOf(
@@ -61,6 +63,8 @@ class App : Application() {
     }
 
     companion object {
+        const val CAPTURE_PROCESS_SUFFIX = ":capture"
+
         // used so JniUtils can access application once
         private var app: App? = null
         fun getApp(): App? {

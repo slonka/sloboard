@@ -27,6 +27,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import helium314.keyboard.capture.CapturePrefs
 import helium314.keyboard.capture.CaptureService
+import helium314.keyboard.capture.CaptureServiceState
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.settings.Defaults
 import helium314.keyboard.latin.settings.Settings
@@ -118,11 +119,15 @@ fun createScreenClipSettings(context: Context) = listOf(
 private fun ServicePreference(setting: Setting) {
     val context = LocalContext.current
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val enabled = remember(lifecycleState, setting.key) { CaptureService.isEnabled(context) }
+    val state = remember(lifecycleState, setting.key) { CaptureService.serviceState(context) }
     Preference(
         name = setting.title,
         description = stringResource(
-            if (enabled) R.string.screen_clip_service_enabled else R.string.screen_clip_service_disabled
+            when (state) {
+                CaptureServiceState.BOUND -> R.string.screen_clip_service_enabled
+                CaptureServiceState.ENABLED_NOT_BOUND -> R.string.screen_clip_service_enabled_not_bound
+                CaptureServiceState.DISABLED -> R.string.screen_clip_service_disabled
+            }
         ),
         onClick = { context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
     ) { NextScreenIcon() }

@@ -2,6 +2,7 @@
 package helium314.keyboard.capture
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipDescription
@@ -18,6 +19,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings.Secure
@@ -26,14 +28,22 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.database.ClipboardDao
 import helium314.keyboard.latin.utils.ChecksumCalculator
+import helium314.keyboard.latin.utils.Log
 import helium314.keyboard.latin.utils.prefs
 import java.io.File
 import kotlin.math.abs
+
+enum class CaptureServiceState {
+    DISABLED,
+    ENABLED_NOT_BOUND,
+    BOUND
+}
 
 /**
  * Accessibility service that shows the right edge handle and captures a screen region to the
@@ -60,11 +70,14 @@ class CaptureService : AccessibilityService() {
             handle?.refreshColors()
         }
 
+    private var prefsObserver: FileObserver? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         clipboardManager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         prefs().registerOnSharedPreferenceChangeListener(prefsListener)
+        startPrefsObserver()
         showHandle()
     }
 
@@ -74,9 +87,26 @@ class CaptureService : AccessibilityService() {
 
     override fun onDestroy() {
         prefs().unregisterOnSharedPreferenceChangeListener(prefsListener)
+        prefsObserver?.stopWatching()
+        prefsObserver = null
         removeOverlays()
         removeHandle()
         super.onDestroy()
+    }
+
+    private fun startPrefsObserver() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val protectedContext = createDeviceProtectedStorageContext() ?: return
+        val baseDir = protectedContext.filesDir.parentFile ?: return
+        val dir = File(baseDir, "shared_prefs")
+        val fileName = packageName + "_preferences.xml"
+        val observer = object : FileObserver(dir.absolutePath, MODIFY or CLOSE_WRITE or MOVED_TO) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path == fileName) handler.post { handle?.refreshColors() }
+            }
+        }
+        observer.startWatching()
+        prefsObserver = observer
     }
 
     private fun showHandle() {
@@ -162,6 +192,7 @@ class CaptureService : AccessibilityService() {
             windowManager.addView(tab, params)
             handle = tab
         } catch (t: Throwable) {
+            Log.e(TAG, "couldn't show edge handle", t)
             toast(R.string.screen_clip_handle_failed)
         }
     }
@@ -204,6 +235,7 @@ class CaptureService : AccessibilityService() {
             panel = view
             setHandleVisible(false)
         } catch (t: Throwable) {
+            Log.e(TAG, "couldn't open clipboard panel", t)
             toast(R.string.screen_clip_panel_failed)
         }
     }
@@ -241,6 +273,7 @@ class CaptureService : AccessibilityService() {
                 if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && attempt < 2) {
                     handler.postDelayed({ takeShot(attempt + 1) }, 500)
                 } else {
+                    Log.e(TAG, "takeScreenshot failed with code $errorCode")
                     fail(screenshotError(errorCode))
                 }
             }
@@ -263,14 +296,25 @@ class CaptureService : AccessibilityService() {
         val overlay = CaptureOverlay(
             this,
             bitmap,
-            onCopy = { rect -> runCatching { copyRegion(bitmap, rect) }.onFailure { fail(R.string.screen_clip_copy_failed) } },
-            onText = { rect -> runCatching { extractText(bitmap, rect) }.onFailure { fail(R.string.screen_clip_text_failed) } },
+            onCopy = { rect ->
+                runCatching { copyRegion(bitmap, rect) }.onFailure { t ->
+                    Log.e(TAG, "copying screen region failed", t)
+                    fail(R.string.screen_clip_copy_failed)
+                }
+            },
+            onText = { rect ->
+                runCatching { extractText(bitmap, rect) }.onFailure { t ->
+                    Log.e(TAG, "extracting text from screen region failed", t)
+                    fail(R.string.screen_clip_text_failed)
+                }
+            },
             onClose = { closeCapture() }
         )
         try {
             windowManager.addView(overlay, overlayParams())
             captureView = overlay
         } catch (t: Throwable) {
+            Log.e(TAG, "couldn't show capture selection", t)
             bitmap.recycle()
             fail(R.string.screen_clip_selection_failed)
         }
@@ -286,6 +330,7 @@ class CaptureService : AccessibilityService() {
         val height = crop.height
         val dao = ClipboardDao.getInstance(this)
         if (dao == null) {
+            Log.w(TAG, "clipboard dao unavailable, couldn't save screen clip")
             crop.recycle()
             closeCapture()
             toast(R.string.screen_clip_save_failed)
@@ -295,23 +340,28 @@ class CaptureService : AccessibilityService() {
         val saved = try {
             temp.outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) }
         } catch (t: Throwable) {
+            Log.e(TAG, "couldn't save screen clip png", t)
             false
         }
         crop.recycle()
         closeCapture()
         if (!saved) {
+            Log.w(TAG, "saving screen clip png failed")
             toast(R.string.screen_clip_save_failed)
             return
         }
         addCaptureFileToHistory(dao, temp)
         val ok = setImageClip(temp)
         temp.delete()
+        if (!ok) Log.w(TAG, "setting screen clip as primary clip failed")
         toast(if (ok) getString(R.string.screen_clip_copied, width, height) else getString(R.string.screen_clip_copy_failed))
     }
 
     private fun addCaptureFileToHistory(dao: ClipboardDao, file: File) {
         val authority = getString(R.string.clipboard_provider_authority)
-        val uri = runCatching { FileProvider.getUriForFile(this, authority, file) }.getOrNull() ?: return
+        val uri = runCatching { FileProvider.getUriForFile(this, authority, file) }
+            .onFailure { Log.e(TAG, "couldn't get clip uri for capture file", it) }
+            .getOrNull() ?: return
         val description = ClipDescription("Screen clip", arrayOf("image/png"))
         dao.addClipUri(System.currentTimeMillis(), false, uri, description, this)
     }
@@ -321,8 +371,12 @@ class CaptureService : AccessibilityService() {
         val stored = File(ClipboardDao.clipFilesDir, "$checksum.png")
         if (!stored.exists()) return false
         val authority = getString(R.string.clipboard_provider_authority)
-        val uri = runCatching { FileProvider.getUriForFile(this, authority, stored) }.getOrNull() ?: return false
-        return runCatching { clipboardManager.setPrimaryClip(ClipData.newUri(contentResolver, "Screen clip", uri)) }.isSuccess
+        val uri = runCatching { FileProvider.getUriForFile(this, authority, stored) }
+            .onFailure { Log.e(TAG, "couldn't get clip uri for stored capture", it) }
+            .getOrNull() ?: return false
+        return runCatching {
+            clipboardManager.setPrimaryClip(ClipData.newUri(contentResolver, "Screen clip", uri))
+        }.onFailure { Log.e(TAG, "setting image clip failed", it) }.isSuccess
     }
 
     private fun extractText(bitmap: Bitmap, rect: Rect) {
@@ -336,6 +390,7 @@ class CaptureService : AccessibilityService() {
             val text = try {
                 Ocr.recognize(this, crop)
             } catch (t: Throwable) {
+                Log.e(TAG, "recognizing text in screen clip failed", t)
                 ""
             }
             crop.recycle()
@@ -360,6 +415,7 @@ class CaptureService : AccessibilityService() {
         return try {
             Bitmap.createBitmap(bitmap, area.left, area.top, area.width(), area.height())
         } catch (t: Throwable) {
+            Log.e(TAG, "cropping screen clip failed", t)
             null
         }
     }
@@ -369,7 +425,12 @@ class CaptureService : AccessibilityService() {
             this,
             bitmap,
             text,
-            onCopy = { value -> runCatching { copyText(value) }.onFailure { fail(R.string.screen_clip_copy_failed) } },
+            onCopy = { value ->
+                runCatching { copyText(value) }.onFailure { t ->
+                    Log.e(TAG, "copying recognized text failed", t)
+                    fail(R.string.screen_clip_copy_failed)
+                }
+            },
             onClose = { closeText() }
         )
         try {
@@ -377,6 +438,7 @@ class CaptureService : AccessibilityService() {
             textView = overlay
             textBitmap = bitmap
         } catch (t: Throwable) {
+            Log.e(TAG, "couldn't show recognized text", t)
             fail(R.string.screen_clip_text_show_failed)
         }
     }
@@ -390,7 +452,7 @@ class CaptureService : AccessibilityService() {
         ClipboardDao.getInstance(this)?.addClip(System.currentTimeMillis(), false, trimmed)
         val ok = runCatching {
             clipboardManager.setPrimaryClip(ClipData.newPlainText("Screen clip", trimmed))
-        }.isSuccess
+        }.onFailure { Log.e(TAG, "setting text clip failed", it) }.isSuccess
         closeText()
         toast(if (ok) R.string.screen_clip_text_copied else R.string.screen_clip_copy_failed)
     }
@@ -435,6 +497,7 @@ class CaptureService : AccessibilityService() {
     }
 
     private fun fail(message: Int) {
+        Log.w(TAG, getString(message))
         removeOverlays()
         setHandleVisible(true)
         toast(message)
@@ -476,12 +539,7 @@ class CaptureService : AccessibilityService() {
                 invalidate()
             }
 
-        private var idleColor = CapturePrefs.handleColor(context)
-        private var activeColor = CapturePrefs.dragColor(context)
-
         fun refreshColors() {
-            idleColor = CapturePrefs.handleColor(context)
-            activeColor = CapturePrefs.dragColor(context)
             invalidate()
         }
 
@@ -505,8 +563,9 @@ class CaptureService : AccessibilityService() {
             radii[6] = radius
             radii[7] = radius
 
+            val idleColor = CapturePrefs.handleColor(context)
             val fill = when {
-                active -> activeColor
+                active -> CapturePrefs.dragColor(context)
                 idleColor == CapturePrefs.NO_HANDLE_COLOR -> 0xEEFFFFFF.toInt()
                 else -> idleColor
             }
@@ -550,13 +609,29 @@ class CaptureService : AccessibilityService() {
     }
 
     companion object {
-        fun isEnabled(context: Context): Boolean {
+        const val TAG = "CaptureService"
+
+        fun serviceState(context: Context): CaptureServiceState {
             val enabled = Secure.getString(
                 context.contentResolver,
                 Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ) ?: return false
+            ).orEmpty()
             val expected = ComponentName(context, CaptureService::class.java)
-            return enabled.split(':').any { ComponentName.unflattenFromString(it) == expected }
+            val toggledOn = enabled.split(':').any { ComponentName.unflattenFromString(it) == expected }
+            if (!toggledOn) return CaptureServiceState.DISABLED
+            val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            val bound = runCatching {
+                manager?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            }.getOrNull().orEmpty().any { info ->
+                val service = info.resolveInfo.serviceInfo
+                service.packageName == expected.packageName && service.name == expected.className
+            }
+            return if (bound) {
+                CaptureServiceState.BOUND
+            } else {
+                Log.w(TAG, "screen clip service enabled in settings but not bound")
+                CaptureServiceState.ENABLED_NOT_BOUND
+            }
         }
     }
 }

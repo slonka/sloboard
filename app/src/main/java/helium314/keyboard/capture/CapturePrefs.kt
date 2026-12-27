@@ -2,17 +2,28 @@
 package helium314.keyboard.capture
 
 import android.content.Context
+import android.os.Build
 import helium314.keyboard.latin.settings.Defaults
 import helium314.keyboard.latin.settings.Settings
+import helium314.keyboard.latin.utils.Log
 import helium314.keyboard.latin.utils.prefs
+import java.io.File
+import java.io.InputStream
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 
 /**
  * Reads the screen clip settings, clamped to the ranges the settings screen offers.
  *
  * The values are kept in the keyboard preferences, so the settings screen, the capture service
  * and the handle all see the same values.
+ *
+ * The capture service runs in its own process, whose SharedPreferences instance does not see
+ * writes from the main process, so the prefs file is read directly and re-read when it changes.
  */
 object CapturePrefs {
+
+    private const val TAG = "CapturePrefs"
 
     const val MIN_HOLD_MS = 200
     const val MAX_HOLD_MS = 2000
@@ -24,21 +35,88 @@ object CapturePrefs {
     /** Sentinel for "no colour chosen", the handle is drawn in its default white. */
     const val NO_HANDLE_COLOR = 0
 
-    fun dragHoldMs(context: Context): Int = context.prefs()
-        .getInt(Settings.PREF_SCREEN_CLIP_DRAG_HOLD_MS, Defaults.PREF_SCREEN_CLIP_DRAG_HOLD_MS)
-        .coerceIn(MIN_HOLD_MS, MAX_HOLD_MS)
+    @Volatile
+    private var cachedMap: Map<String, Any?> = emptyMap()
 
-    fun handleWidthPx(context: Context): Int = context.prefs()
-        .getInt(Settings.PREF_SCREEN_CLIP_HANDLE_WIDTH_PX, Defaults.PREF_SCREEN_CLIP_HANDLE_WIDTH_PX)
-        .coerceIn(MIN_HANDLE_WIDTH_PX, MAX_HANDLE_WIDTH_PX)
+    @Volatile
+    private var cachedSignature = ""
 
-    fun panelWidthFraction(context: Context): Float = context.prefs()
-        .getInt(Settings.PREF_SCREEN_CLIP_PANEL_WIDTH_PERCENT, Defaults.PREF_SCREEN_CLIP_PANEL_WIDTH_PERCENT)
-        .coerceIn(MIN_PANEL_WIDTH_PERCENT, MAX_PANEL_WIDTH_PERCENT) / 100f
+    fun dragHoldMs(context: Context): Int = intValue(
+        context, Settings.PREF_SCREEN_CLIP_DRAG_HOLD_MS, Defaults.PREF_SCREEN_CLIP_DRAG_HOLD_MS
+    ).coerceIn(MIN_HOLD_MS, MAX_HOLD_MS)
 
-    fun handleColor(context: Context): Int = context.prefs()
-        .getInt(Settings.PREF_SCREEN_CLIP_HANDLE_COLOR, Defaults.PREF_SCREEN_CLIP_HANDLE_COLOR)
+    fun handleWidthPx(context: Context): Int = intValue(
+        context, Settings.PREF_SCREEN_CLIP_HANDLE_WIDTH_PX, Defaults.PREF_SCREEN_CLIP_HANDLE_WIDTH_PX
+    ).coerceIn(MIN_HANDLE_WIDTH_PX, MAX_HANDLE_WIDTH_PX)
 
-    fun dragColor(context: Context): Int = context.prefs()
-        .getInt(Settings.PREF_SCREEN_CLIP_DRAG_COLOR, Defaults.PREF_SCREEN_CLIP_DRAG_COLOR)
+    fun panelWidthFraction(context: Context): Float = intValue(
+        context, Settings.PREF_SCREEN_CLIP_PANEL_WIDTH_PERCENT, Defaults.PREF_SCREEN_CLIP_PANEL_WIDTH_PERCENT
+    ).coerceIn(MIN_PANEL_WIDTH_PERCENT, MAX_PANEL_WIDTH_PERCENT) / 100f
+
+    fun handleColor(context: Context): Int = intValue(
+        context, Settings.PREF_SCREEN_CLIP_HANDLE_COLOR, Defaults.PREF_SCREEN_CLIP_HANDLE_COLOR
+    )
+
+    fun dragColor(context: Context): Int = intValue(
+        context, Settings.PREF_SCREEN_CLIP_DRAG_COLOR, Defaults.PREF_SCREEN_CLIP_DRAG_COLOR
+    )
+
+    private fun intValue(context: Context, key: String, default: Int): Int =
+        (prefsMap(context)[key] as? Number)?.toInt() ?: default
+
+    @Synchronized
+    private fun prefsMap(context: Context): Map<String, *> {
+        val file = prefsFile(context) ?: return context.prefs().all
+        val signature = file.lastModified().toString() + ":" + file.length()
+        if (signature == cachedSignature) return cachedMap
+        val parsed = try {
+            file.inputStream().use { parsePrefs(it) }
+        } catch (t: Throwable) {
+            Log.w(TAG, "couldn't read prefs file", t)
+            return cachedMap
+        }
+        cachedMap = parsed
+        cachedSignature = signature
+        return parsed
+    }
+
+    private fun prefsFile(context: Context): File? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+        val protectedContext = context.applicationContext.createDeviceProtectedStorageContext() ?: return null
+        val baseDir = protectedContext.filesDir.parentFile ?: return null
+        return File(baseDir, "shared_prefs/" + context.packageName + "_preferences.xml")
+    }
+
+    private fun parsePrefs(input: InputStream): Map<String, *> {
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setInput(input, null)
+        val map = mutableMapOf<String, Any?>()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG) {
+                val name = parser.getAttributeValue(null, "name")
+                if (name != null) {
+                    when (parser.name) {
+                        "int" -> parser.getAttributeValue(null, "value")?.toIntOrNull()?.let { map[name] = it }
+                        "long" -> parser.getAttributeValue(null, "value")?.toLongOrNull()?.let { map[name] = it }
+                        "boolean" -> parser.getAttributeValue(null, "value")?.toBooleanStrictOrNull()?.let { map[name] = it }
+                        "float" -> parser.getAttributeValue(null, "value")?.toFloatOrNull()?.let { map[name] = it }
+                        "string" -> map[name] = parser.nextText()
+                        "set" -> {
+                            val set = mutableSetOf<String>()
+                            var child = parser.next()
+                            while (child != XmlPullParser.END_TAG || parser.name != "set") {
+                                if (child == XmlPullParser.START_TAG && parser.name == "string")
+                                    set.add(parser.nextText())
+                                child = parser.next()
+                            }
+                            map[name] = set
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return map
+    }
 }
