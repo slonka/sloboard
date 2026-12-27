@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -18,6 +19,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.FileObserver
 import android.os.Handler
@@ -26,6 +28,7 @@ import android.provider.Settings.Secure
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
@@ -72,12 +75,24 @@ class CaptureService : AccessibilityService() {
 
     private var prefsObserver: FileObserver? = null
 
+    private var handleParams: WindowManager.LayoutParams? = null
+    private var handleRotation = Surface.ROTATION_0
+    private var gestureDownX = 0f
+    private var gestureDownY = 0f
+    private var gestureBaseOffset = 0
+    private var gestureRotation = Surface.ROTATION_0
+    private var gestureDragging = false
+    private var gestureHandled = false
+    private var dragArm: Runnable? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         clipboardManager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         prefs().registerOnSharedPreferenceChangeListener(prefsListener)
         startPrefsObserver()
+        registerDisplayRotationListener()
         showHandle()
     }
 
@@ -89,9 +104,100 @@ class CaptureService : AccessibilityService() {
         prefs().unregisterOnSharedPreferenceChangeListener(prefsListener)
         prefsObserver?.stopWatching()
         prefsObserver = null
+        displayListener?.let {
+            (getSystemService(DisplayManager::class.java))?.unregisterDisplayListener(it)
+        }
+        displayListener = null
+        dragArm?.let { handler.removeCallbacks(it) }
         removeOverlays()
         removeHandle()
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyHandleRotation(currentDisplayRotation())
+    }
+
+    private fun currentDisplayRotation(): Int =
+        getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            ?: Surface.ROTATION_0
+
+    private fun registerDisplayRotationListener() {
+        val manager = getSystemService(DisplayManager::class.java) ?: return
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) applyHandleRotation(currentDisplayRotation())
+            }
+        }
+        manager.registerDisplayListener(listener, handler)
+        displayListener = listener
+    }
+
+    private fun portraitOffset(
+        rotation: Int,
+        params: WindowManager.LayoutParams
+    ): Int = when (rotation) {
+        Surface.ROTATION_90 -> params.x
+        Surface.ROTATION_270 -> -params.x
+        Surface.ROTATION_180 -> -params.y
+        else -> params.y
+    }
+
+    private fun layoutHandle(params: WindowManager.LayoutParams, rotation: Int, portraitY: Int) {
+        val thickness = dp(12f)
+        val length = dp(96f)
+        when (rotation) {
+            Surface.ROTATION_90 -> {
+                params.width = length
+                params.height = thickness
+                params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                params.x = portraitY
+                params.y = 0
+            }
+            Surface.ROTATION_270 -> {
+                params.width = length
+                params.height = thickness
+                params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                params.x = -portraitY
+                params.y = 0
+            }
+            Surface.ROTATION_180 -> {
+                params.width = thickness
+                params.height = length
+                params.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                params.x = 0
+                params.y = -portraitY
+            }
+            else -> {
+                params.width = thickness
+                params.height = length
+                params.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                params.x = 0
+                params.y = portraitY
+            }
+        }
+    }
+
+    private fun applyHandleRotation(rotation: Int) {
+        val params = handleParams ?: return
+        if (rotation == handleRotation) return
+        val portraitY = portraitOffset(handleRotation, params)
+        handleRotation = rotation
+        layoutHandle(params, rotation, portraitY)
+        cancelGesture()
+        handle?.let {
+            it.edgeRotation = rotation
+            runCatching { windowManager.updateViewLayout(it, params) }
+        }
+    }
+
+    private fun cancelGesture() {
+        dragArm?.let { handler.removeCallbacks(it) }
+        gestureDragging = false
+        handle?.active = false
     }
 
     private fun startPrefsObserver() {
@@ -115,73 +221,92 @@ class CaptureService : AccessibilityService() {
             toast(R.string.screen_clip_needs_android_11)
             return
         }
-        val width = dp(12f)
-        val height = dp(96f)
         val tab = HandleView(this)
+        val rotation = currentDisplayRotation()
 
         val params = WindowManager.LayoutParams(
-            width,
-            height,
+            dp(12f),
+            dp(96f),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            x = 0
-        }
-
-        var downX = 0f
-        var downY = 0f
-        var baseY = 0
-        var dragging = false
-        var handled = false
+        )
+        layoutHandle(params, rotation, 0)
+        handleRotation = rotation
+        handleParams = params
+        tab.edgeRotation = rotation
 
         val armDrag = Runnable {
-            dragging = true
+            gestureDragging = true
             tab.active = true
         }
+        dragArm = armDrag
 
         tab.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    baseY = params.y
-                    dragging = false
-                    handled = false
+                    val now = currentDisplayRotation()
+                    if (now != handleRotation) applyHandleRotation(now)
+                    gestureRotation = handleRotation
+                    gestureDownX = event.rawX
+                    gestureDownY = event.rawY
+                    gestureBaseOffset = if (
+                        gestureRotation == Surface.ROTATION_90 || gestureRotation == Surface.ROTATION_270
+                    ) params.x else params.y
+                    gestureDragging = false
+                    gestureHandled = false
                     handler.postDelayed(armDrag, CapturePrefs.dragHoldMs(this).toLong())
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = downX - event.rawX
-                    val dy = event.rawY - downY
-                    if (!dragging && !handled && dx > dp(24f) && dx > 2 * abs(dy)) {
-                        handled = true
-                        handler.removeCallbacks(armDrag)
-                        openPanel()
-                    } else if (dragging) {
-                        val limit =
-                            ((resources.displayMetrics.heightPixels - height) / 2).coerceAtLeast(0)
-                        params.y = (baseY + dy).toInt().coerceIn(-limit, limit)
-                        windowManager.updateViewLayout(view, params)
+                    if (currentDisplayRotation() != gestureRotation) {
+                        cancelGesture()
+                    } else {
+                        val dxScreen = event.rawX - gestureDownX
+                        val dyScreen = event.rawY - gestureDownY
+                        val inward = when (gestureRotation) {
+                            Surface.ROTATION_90 -> dyScreen
+                            Surface.ROTATION_270 -> -dyScreen
+                            Surface.ROTATION_180 -> dxScreen
+                            else -> -dxScreen
+                        }
+                        val along = when (gestureRotation) {
+                            Surface.ROTATION_90, Surface.ROTATION_270 -> dxScreen
+                            Surface.ROTATION_180 -> -dyScreen
+                            else -> dyScreen
+                        }
+                        if (!gestureDragging && !gestureHandled && inward > dp(24f) && inward > 2 * abs(along)) {
+                            gestureHandled = true
+                            handler.removeCallbacks(armDrag)
+                            openPanel()
+                        } else if (gestureDragging) {
+                            val horizontal = gestureRotation == Surface.ROTATION_90 ||
+                                gestureRotation == Surface.ROTATION_270
+                            val limit = (((if (horizontal) resources.displayMetrics.widthPixels
+                                else resources.displayMetrics.heightPixels) -
+                                (if (horizontal) params.width else params.height)) / 2).coerceAtLeast(0)
+                            val offset = (gestureBaseOffset + along).toInt().coerceIn(-limit, limit)
+                            if (horizontal) params.x = offset else params.y = offset
+                            windowManager.updateViewLayout(view, params)
+                        }
                     }
                 }
 
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(armDrag)
-                    if (!dragging && !handled) {
+                    if (currentDisplayRotation() == gestureRotation && !gestureDragging && !gestureHandled) {
                         tab.performClick()
                         openPanel()
                     }
-                    dragging = false
+                    gestureDragging = false
                     tab.active = false
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(armDrag)
-                    dragging = false
+                    gestureDragging = false
                     tab.active = false
                 }
             }
@@ -197,9 +322,11 @@ class CaptureService : AccessibilityService() {
         }
     }
 
+
     private fun removeHandle() {
         handle?.let { runCatching { windowManager.removeView(it) } }
         handle = null
+        handleParams = null
     }
 
     private fun setHandleVisible(visible: Boolean) {
@@ -539,6 +666,8 @@ class CaptureService : AccessibilityService() {
                 invalidate()
             }
 
+        var edgeRotation = Surface.ROTATION_0
+
         fun refreshColors() {
             invalidate()
         }
@@ -548,20 +677,67 @@ class CaptureService : AccessibilityService() {
         private val path = Path()
 
         override fun onDraw(canvas: Canvas) {
-            val bar = CapturePrefs.handleWidthPx(context).toFloat().coerceAtMost(this.width.toFloat())
-            val right = this.width.toFloat()
-            val left = (right - bar).coerceAtLeast(0f)
-            val top = 0f
-            val bottom = height.toFloat()
-            val radius = (right - left) / 2f
-            radii[0] = radius
-            radii[1] = radius
-            radii[2] = 0f
-            radii[3] = 0f
-            radii[4] = 0f
-            radii[5] = 0f
-            radii[6] = radius
-            radii[7] = radius
+            val horizontal = edgeRotation == Surface.ROTATION_90 || edgeRotation == Surface.ROTATION_270
+            val bar = CapturePrefs.handleWidthPx(context).toFloat()
+                .coerceAtMost(if (horizontal) height.toFloat() else width.toFloat())
+            val right: Float
+            val left: Float
+            val bottom: Float
+            val top: Float
+            when (edgeRotation) {
+                Surface.ROTATION_90 -> {
+                    left = 0f
+                    right = width.toFloat()
+                    top = 0f
+                    bottom = bar
+                }
+                Surface.ROTATION_270 -> {
+                    left = 0f
+                    right = width.toFloat()
+                    top = (height - bar).coerceAtLeast(0f)
+                    bottom = height.toFloat()
+                }
+                Surface.ROTATION_180 -> {
+                    left = 0f
+                    right = bar
+                    top = 0f
+                    bottom = height.toFloat()
+                }
+                else -> {
+                    left = (width - bar).coerceAtLeast(0f)
+                    right = width.toFloat()
+                    top = 0f
+                    bottom = height.toFloat()
+                }
+            }
+            val radius = (if (horizontal) bottom - top else right - left) / 2f
+            radii.fill(0f)
+            when (edgeRotation) {
+                Surface.ROTATION_90 -> {
+                    radii[4] = radius
+                    radii[5] = radius
+                    radii[6] = radius
+                    radii[7] = radius
+                }
+                Surface.ROTATION_270 -> {
+                    radii[0] = radius
+                    radii[1] = radius
+                    radii[2] = radius
+                    radii[3] = radius
+                }
+                Surface.ROTATION_180 -> {
+                    radii[2] = radius
+                    radii[3] = radius
+                    radii[4] = radius
+                    radii[5] = radius
+                }
+                else -> {
+                    radii[0] = radius
+                    radii[1] = radius
+                    radii[6] = radius
+                    radii[7] = radius
+                }
+            }
 
             val idleColor = CapturePrefs.handleColor(context)
             val fill = when {
@@ -577,7 +753,7 @@ class CaptureService : AccessibilityService() {
             paint.color = fill
             canvas.drawPath(path, paint)
 
-            if (right - left >= 3f) {
+            if (bar >= 3f) {
                 val inset = 0.5f
                 rect.set(left + inset, top + inset, right - inset, bottom - inset)
                 path.reset()
