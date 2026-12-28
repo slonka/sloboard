@@ -144,8 +144,8 @@ private class GraphemeIterator : CompatBreakIterator {
         // e.g. " 🏼" is detected as single grapheme, but we don't want this
         val d83c = text.indexOfLastBefore(i, offset + 1) { it == '\uD83C' } // start of many emojis, including skin tones and regional indicators
         if (d83c == -1) {
-            index = i
-            return i
+            index = if (hasDanglingJoiner(offset, i)) i - 1 else i
+            return index
         }
 
         val offsetForEmojiCheck = if (bi.isBoundary(offset)) offset else bi.preceding(offset)
@@ -154,7 +154,9 @@ private class GraphemeIterator : CompatBreakIterator {
             return i
         }
         index = if (singleEmojiRegex.matches(text.substring(offsetForEmojiCheck, i))) i
-        else d83c.coerceAtLeast(offset + 1)
+        else (offset + 1 until i).filter { text[it] == '\uD83C' }.let { starts ->
+            starts.lastOrNull { singleEmojiRegex.matches(text.substring(offsetForEmojiCheck, it)) } ?: starts.first()
+        }
         return index
     }
 
@@ -171,9 +173,15 @@ private class GraphemeIterator : CompatBreakIterator {
             return i
         }
         index = if (singleEmojiRegex.matches(text.substring(i, offsetForEmojiCheck))) i
-        else d83c
+        else (i + 1 until offset).filter { text[it] == '\uD83C' }.let { starts ->
+            starts.firstOrNull { singleEmojiRegex.matches(text.substring(it, offsetForEmojiCheck)) } ?: starts.last()
+        }
         return index
     }
+
+    /** A joiner with nothing to join after an emoji is not part of it. Other scripts keep their joiner. */
+    private fun hasDanglingJoiner(start: Int, end: Int) =
+        end - start > 1 && text[end - 1] == '\u200D' && singleEmojiRegex.matches(text.substring(start, end - 1))
 
     override fun isBoundary(offset: Int): Boolean {
         if (bi.isBoundary(offset)) return true
