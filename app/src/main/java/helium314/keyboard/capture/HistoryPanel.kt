@@ -39,7 +39,9 @@ class HistoryPanel(
     private val onClose: () -> Unit
 ) : FrameLayout(context) {
 
-    private val adapter = PanelAdapter(onCopy = { copyAgain(it) })
+    private val adapter = PanelAdapter(onCopy = { copyAgain(it) }, onDelete = { delete(it) })
+    private val dao = ClipboardDao.getInstance(context)
+    private var term = ""
     private val empty: TextView
     private val density = resources.displayMetrics.density
 
@@ -50,7 +52,6 @@ class HistoryPanel(
         setBackgroundColor(0x99000000.toInt())
         setOnClickListener { onClose() }
 
-        val dao = ClipboardDao.getInstance(context)
         val sheet = LayoutInflater.from(context).inflate(R.layout.screen_clip_panel, this, false)
         sheet.background = GradientDrawable().apply {
             setColor(0xF21C1C1E.toInt())
@@ -80,16 +81,20 @@ class HistoryPanel(
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = show(dao, s?.toString().orEmpty())
+            override fun afterTextChanged(s: Editable?) {
+                term = s?.toString().orEmpty()
+                show()
+            }
         })
 
-        show(dao, "")
+        show()
     }
 
     /** A swipe to the right closes the panel, wherever on the sheet it starts. */
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (dao?.reloadIfStale() == true) show()
                 downX = event.x
                 downY = event.y
             }
@@ -106,13 +111,18 @@ class HistoryPanel(
         return super.onInterceptTouchEvent(event)
     }
 
-    private fun show(dao: ClipboardDao?, term: String) {
-        val entries = dao?.getAll()?.filter { matches(it, term) }.orEmpty()
+    private fun show() {
+        val entries = dao?.getAll()?.filter { matches(it) }.orEmpty()
         adapter.submit(entries)
         empty.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
     }
 
-    private fun matches(entry: ClipboardHistoryEntry, term: String): Boolean {
+    private fun delete(entry: ClipboardHistoryEntry) {
+        dao?.deleteClip(entry.id)
+        show()
+    }
+
+    private fun matches(entry: ClipboardHistoryEntry): Boolean {
         if (term.isBlank()) return true
         return entry.text?.contains(term, ignoreCase = true) == true ||
             entry.mimeTypes?.any { it.contains(term, ignoreCase = true) } == true
@@ -137,7 +147,8 @@ class HistoryPanel(
     }
 
     private inner class PanelAdapter(
-        private val onCopy: (ClipboardHistoryEntry) -> Unit
+        private val onCopy: (ClipboardHistoryEntry) -> Unit,
+        private val onDelete: (ClipboardHistoryEntry) -> Unit
     ) : RecyclerView.Adapter<PanelAdapter.Holder>() {
 
         private val items = mutableListOf<ClipboardHistoryEntry>()
@@ -155,7 +166,7 @@ class HistoryPanel(
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            holder.bind(items[position], onCopy)
+            holder.bind(items[position], onCopy, onDelete)
         }
 
         override fun getItemCount() = items.size
@@ -164,8 +175,13 @@ class HistoryPanel(
             private val thumb: ImageView = view.findViewById(R.id.screen_clip_thumb)
             private val preview: TextView = view.findViewById(R.id.screen_clip_preview)
             private val copy: TextView = view.findViewById(R.id.screen_clip_copy)
+            private val delete: View = view.findViewById(R.id.screen_clip_delete)
 
-            fun bind(entry: ClipboardHistoryEntry, onCopy: (ClipboardHistoryEntry) -> Unit) {
+            fun bind(
+                entry: ClipboardHistoryEntry,
+                onCopy: (ClipboardHistoryEntry) -> Unit,
+                onDelete: (ClipboardHistoryEntry) -> Unit
+            ) {
                 if (entry.filename != null) {
                     val file = File(ClipboardDao.clipFilesDir, entry.filename)
                     thumb.visibility = View.VISIBLE
@@ -178,6 +194,7 @@ class HistoryPanel(
                     preview.text = entry.text
                 }
                 copy.setOnClickListener { onCopy(entry) }
+                delete.setOnClickListener { onDelete(entry) }
             }
         }
     }

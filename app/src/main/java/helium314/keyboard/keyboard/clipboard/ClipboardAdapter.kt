@@ -9,6 +9,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
@@ -79,6 +80,7 @@ class ClipboardAdapter(
         private val pinnedIconView: ImageView
         private val contentTextView: TextView
         private val contentImageView: ImageView
+        private val deleteButton: ImageButton
 
         init {
             view.apply {
@@ -99,9 +101,17 @@ class ClipboardAdapter(
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, itemTextSize)
             }
             contentImageView = view.findViewById(R.id.clipboard_entry_image_content)
+            deleteButton = view.findViewById<ImageButton>(R.id.clipboard_entry_delete).apply {
+                setOnClickListener {
+                    val position = bindingAdapterPosition
+                    val id = itemView.tag as? Long
+                    if (id != null && position != RecyclerView.NO_POSITION) keyEventListener.onDeleteClicked(id, position)
+                }
+            }
             clipboardLayoutParams.setItemProperties(view)
             val colors = Settings.getValues().mColors
             colors.setColor(pinnedIconView, ColorType.CLIPBOARD_PIN)
+            colors.setColor(deleteButton, ColorType.KEY_ICON)
         }
 
         fun setContent(historyEntry: ClipboardHistoryEntry?) {

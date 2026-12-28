@@ -19,6 +19,7 @@ import helium314.keyboard.latin.utils.ChecksumCalculator
 import helium314.keyboard.latin.utils.Log
 import helium314.keyboard.latin.utils.prefs
 import java.io.File
+import java.security.MessageDigest
 import kotlin.collections.joinToString
 
 /** Class providing cached access to the clipboard table */
@@ -80,25 +81,28 @@ class ClipboardDao private constructor(private val db: Database) {
         -1L
     }
 
-    fun reloadIfStale() {
+    /** Returns true if another process changed the table and the cache was reloaded. */
+    fun reloadIfStale(): Boolean {
         val version = currentDataVersion()
-        if (version < 0 || version == lastDataVersion) return
+        if (version < 0 || version == lastDataVersion) return false
         val entries = try {
             loadAll()
         } catch (t: Throwable) {
             Log.w(TAG, "clipboard cache reload failed", t)
-            return
+            return false
         }
         lastDataVersion = version
         cache.clear()
         cache.addAll(entries)
         cache.sort()
         listener?.onClipsReloaded()
+        return true
     }
 
     fun addClip(timestamp: Long, pinned: Boolean, text: String) {
         reloadIfStale()
         synchronized(this) {
+            if (wasDeleted(text, timestamp)) return@synchronized
             clearOldClips()
             val existingIndex = cache.indexOfFirst { it.text == text }
             if (existingIndex >= 0 && cache[existingIndex].timeStamp == timestamp)
@@ -122,6 +126,10 @@ class ClipboardDao private constructor(private val db: Database) {
             runCatching { FileUtils.copyContentUriToNewFile(uri, context, tempFile) }.onFailure { return@synchronized }
             val sha256 = ChecksumCalculator.checksum(tempFile)
             val file = File(clipFilesDir, sha256 + extension)
+            if (wasDeleted(file.name, timestamp)) {
+                tempFile.delete()
+                return@synchronized
+            }
             val existingIndex = cache.indexOfFirst { it.filename == file.name }
             if (existingIndex >= 0) {
                 if (cache[existingIndex].timeStamp != timestamp)
@@ -200,19 +208,14 @@ class ClipboardDao private constructor(private val db: Database) {
         db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null)
     }
 
-    fun isPinned(index: Int): Boolean {
-        reloadIfStale()
-        return cache[index].isPinned
-    }
-
     fun getAt(index: Int): ClipboardHistoryEntry {
         reloadIfStale()
         return cache[index]
     }
 
-    fun get(id: Long): ClipboardHistoryEntry {
+    fun get(id: Long): ClipboardHistoryEntry? {
         reloadIfStale()
-        return cache.first { it.id == id }
+        return cache.firstOrNull { it.id == id }
     }
 
     fun getAll(): List<ClipboardHistoryEntry> {
@@ -233,7 +236,7 @@ class ClipboardDao private constructor(private val db: Database) {
     fun togglePinned(id: Long) {
         reloadIfStale()
         synchronized(this) {
-            val entry = cache.first { it.id == id }
+            val entry = cache.firstOrNull { it.id == id } ?: return@synchronized
             entry.isPinned = !entry.isPinned
             entry.timeStamp = System.currentTimeMillis()
             if (listener != null) {
@@ -251,11 +254,38 @@ class ClipboardDao private constructor(private val db: Database) {
         }
     }
 
-    // RecyclerView initiates this, so we don't call listener (or we'll get an IndexOutOfRangeException from RecyclerView)
-    fun deleteClipAt(index: Int) {
+    /**
+     * Removes an entry the user asked to delete, pinned or not. Does not call the listener, the caller updates its view.
+     * The deletion is remembered, so re-reading a primary clip that is still set does not bring the entry back.
+     */
+    fun deleteClip(id: Long) {
         reloadIfStale()
-        delete(listOf(cache[index]))
+        val entry = cache.firstOrNull { it.id == id } ?: return
+        rememberDeleted(entry.filename ?: entry.text)
+        delete(listOf(entry))
     }
+
+    private fun rememberDeleted(key: String?) {
+        if (key == null) return
+        val line = "${System.currentTimeMillis()} ${hashOf(key)}"
+        runCatching { deletedFile.writeText((deletedLines() + line).takeLast(MAX_REMEMBERED_DELETIONS).joinToString("\n")) }
+            .onFailure { Log.w(TAG, "can't remember deleted clip", it) }
+    }
+
+    /** A clip copied after the deletion has a newer timestamp and is added again. */
+    private fun wasDeleted(key: String, timestamp: Long): Boolean {
+        val hash = hashOf(key)
+        return deletedLines().any {
+            it.substringAfter(' ') == hash && timestamp <= (it.substringBefore(' ').toLongOrNull() ?: 0L)
+        }
+    }
+
+    private fun deletedLines() = runCatching { deletedFile.readLines() }.getOrDefault(emptyList())
+
+    private val deletedFile get() = File(clipFilesDir.parentFile, "clipboard_deleted")
+
+    private fun hashOf(key: String) = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        .joinToString("") { "%02x".format(it) }
 
     private fun delete(entries: List<ClipboardHistoryEntry>) = synchronized(this) {
         if (entries.isEmpty()) return@synchronized
@@ -335,6 +365,7 @@ class ClipboardDao private constructor(private val db: Database) {
         private const val TAG = "ClipboardDao"
 
         const val MAX_ENTRIES = 1000
+        private const val MAX_REMEMBERED_DELETIONS = 50
 
         private const val TABLE = "CLIPBOARD"
         // it's possible timestamp is not unique, so we use a separate ID

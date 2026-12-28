@@ -159,10 +159,11 @@ class ClipboardHistoryManager(
         clipboardDao?.getAll()?.firstOrNull { it.id == id }?.isPinned == false
 
     fun removeEntry(id: Long) {
-        val dao = clipboardDao ?: return
-        val index = dao.getAll().indexOfFirst { it.id == id }
-        if (index >= 0 && dao.isPinned(index) == false)
-            dao.deleteClipAt(index)
+        clipboardDao?.deleteClip(id)
+    }
+
+    fun reloadIfStale() {
+        clipboardDao?.reloadIfStale()
     }
 
     fun sortHistoryEntries() {

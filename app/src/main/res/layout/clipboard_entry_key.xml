@@ -43,4 +43,14 @@
             android:maxLines="4"/>
     </LinearLayout>
 
+    <ImageButton
+        android:id="@+id/clipboard_entry_delete"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/delete"
+        android:scaleType="centerInside"
+        android:padding="7dp"
+        android:src="@drawable/ic_close" />
+
 </LinearLayout>
