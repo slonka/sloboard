@@ -19,6 +19,7 @@ import helium314.keyboard.latin.settings.Settings
 import helium314.keyboard.latin.utils.ResourceUtils
 import helium314.keyboard.latin.utils.prefs
 import helium314.keyboard.stt.SttManager
+import helium314.keyboard.stt.SttState
 
 class VoiceInputView @JvmOverloads constructor(
     context: Context,
@@ -49,7 +50,7 @@ class VoiceInputView @JvmOverloads constructor(
             if (!polling) return
             val amp = SttManager.getAmplitude()
             waveformView.addAmplitude(amp)
-            if (silenceTimeoutMs > 0) {
+            if (silenceTimeoutMs > 0 && SttManager.state == SttState.RECORDING) {
                 if (amp < SILENCE_THRESHOLD) {
                     silenceMs += POLL_INTERVAL_MS
                     if (silenceMs >= silenceTimeoutMs) {
@@ -164,6 +165,7 @@ class VoiceInputView @JvmOverloads constructor(
         val timeoutSec = context.prefs().getInt(
             Settings.PREF_STT_SILENCE_TIMEOUT, Defaults.PREF_STT_SILENCE_TIMEOUT)
         silenceTimeoutMs = timeoutSec * 1000L
+        handler.removeCallbacks(pollAmplitude)
         handler.post(pollAmplitude)
     }
 
@@ -173,10 +175,11 @@ class VoiceInputView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        val wasPolling = polling
+        val wasBusy = SttManager.state == SttState.RECORDING || SttManager.state == SttState.TRANSCRIBING ||
+            SttManager.state == SttState.LOADING_MODEL
         super.onDetachedFromWindow()
         stopAmplitudePolling()
-        if (wasPolling) onCancelClicked?.invoke()
+        if (wasBusy) onCancelClicked?.invoke()
     }
 
     override fun onAttachedToWindow() {

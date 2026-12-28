@@ -623,7 +623,12 @@ public class LatinIME extends InputMethodService implements
     private void startVoiceInput() {
         final SttState sttState = SttManager.INSTANCE.getState();
         if (sttState == SttState.RECORDING || sttState == SttState.TRANSCRIBING
-                || sttState == SttState.LOADING_MODEL) return;
+                || sttState == SttState.LOADING_MODEL) {
+            if (mKeyboardSwitcher.isShowingVoiceInput()) return;
+            // panel hidden while a session is live (window hidden, field or app switch):
+            // end the stale session instead of ignoring the tap, fresh start below
+            SttManager.INSTANCE.cancelRecording();
+        }
         if (!SttPermissionActivity.Companion.hasRecordAudioPermission(this)) {
             SttPermissionActivity.Companion.requestPermission(this, granted -> {
                 if (granted) startVoiceInput();
@@ -640,7 +645,12 @@ public class LatinIME extends InputMethodService implements
             return null;
         });
         voiceView.setOnStopClicked(() -> {
-            SttManager.INSTANCE.stopRecording();
+            if (SttManager.INSTANCE.getState() == SttState.LOADING_MODEL) {
+                SttManager.INSTANCE.cancelRecording();
+                mKeyboardSwitcher.returnFromVoiceInput();
+            } else {
+                SttManager.INSTANCE.stopRecording();
+            }
             return null;
         });
         voiceView.setOnRedoClicked(() -> {
@@ -1020,6 +1030,8 @@ public class LatinIME extends InputMethodService implements
     void onFinishInputViewInternal(final boolean finishingInput) {
         super.onFinishInputView(finishingInput);
         Log.i(TAG, "onFinishInputView");
+        SttManager.INSTANCE.cancelRecording();
+        mKeyboardSwitcher.resetVoiceInputIfPresent();
         cleanupInternalStateForFinishInput();
     }
 

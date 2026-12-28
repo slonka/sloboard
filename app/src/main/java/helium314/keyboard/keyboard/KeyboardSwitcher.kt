@@ -327,6 +327,7 @@ class KeyboardSwitcher private constructor() {
         inputView.suggestionStripView.isVisible = latinIME.hasSuggestionStripView()
         clipboardHistory?.isGone = true
         clipboardHistory?.stopClipboardHistory()
+        voiceInput?.reset()
         voiceInput?.isGone = true
     }
 
@@ -397,7 +398,8 @@ class KeyboardSwitcher private constructor() {
         // Reload the entire keyboard, and switch to the previous layout
         val wasEmoji = isShowingEmojiPalettes
         val wasClipboard = isShowingClipboardHistory
-        val wasVoice = isShowingVoiceInput
+        val voiceViewNow = voiceInput
+        val wasVoice = voiceViewNow != null && !voiceViewNow.isGone
         loadKeyboard(
             latinIME.currentInputEditorInfo, Settings.getValues(),
             latinIME.currentAutoCapsState, latinIME.currentRecapitalizeState, null
@@ -546,6 +548,12 @@ class KeyboardSwitcher private constructor() {
         // the editor only accepts input again after hiding and re-showing the keyboard.
         setMainKeyboardFrame(Settings.getValues(), KeyboardSwitchState.OTHER)
         inputView.root.requestLayout()
+    }
+
+    fun resetVoiceInputIfPresent() {
+        val voiceView = voiceInput ?: return
+        voiceView.reset()
+        if (!voiceView.isGone) returnFromVoiceInput()
     }
 
     fun getVoiceInputView(): VoiceInputView? = inputView?.voiceInputView

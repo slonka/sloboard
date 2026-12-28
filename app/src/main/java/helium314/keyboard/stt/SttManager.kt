@@ -50,6 +50,7 @@ object SttManager {
     private var generation = 0
     @Volatile
     private var startQueued = false
+    private var queuedGeneration = -1
     private var pollingJob: Job? = null
     @Volatile
     private var supportsStreaming = false
@@ -112,6 +113,8 @@ object SttManager {
             else -> {
                 if (startQueued) return
                 startQueued = true
+                val queuedGen = generation
+                queuedGeneration = queuedGen
                 // Queue start after init completes. Also wait out an in-flight
                 // cancel/stop (redo right after cancel) instead of failing instantly.
                 scope.launch {
@@ -120,6 +123,11 @@ object SttManager {
                         || state == SttState.TRANSCRIBING) && waited < 30_000L) {
                         delay(100)
                         waited += 100
+                    }
+                    if (queuedGen != generation) {
+                        // cancelled while queued: a newer queued start may own startQueued now
+                        if (queuedGeneration == queuedGen) startQueued = false
+                        return@launch
                     }
                     startQueued = false
                     when (state) {
@@ -179,6 +187,10 @@ object SttManager {
     }
 
     fun stopRecording() {
+        if (state == SttState.LOADING_MODEL) {
+            cancelRecording()
+            return
+        }
         if (state != SttState.RECORDING) return
         pollingJob?.cancel()
         pollingJob = null
@@ -204,10 +216,18 @@ object SttManager {
     }
 
     fun cancelRecording() {
-        if (state != SttState.RECORDING && state != SttState.TRANSCRIBING) return
+        // always invalidate a queued start, even when idle-ready: finish-input can
+        // land in its wait window after init completes, before it fires
         generation++
+        startQueued = false
         pollingJob?.cancel()
         pollingJob = null
+        if (state == SttState.LOADING_MODEL) {
+            // nothing is recording yet and the state stays LOADING_MODEL so initEngine
+            // does not start a second native init - it flips to READY when it completes
+            return
+        }
+        if (state != SttState.RECORDING && state != SttState.TRANSCRIBING) return
 
         scope.launch {
             try {
