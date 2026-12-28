@@ -5,6 +5,7 @@
 - SDK lives in `tmp/android-sdk`; point `sdk.dir` there in `local.properties`.
 - `tools/release.py` pulls upstream Weblate translations and reapplies the Sloboard name to app-name strings.
 - Moving the checkout: update `sdk.dir` in every `local.properties`, then run `git worktree repair`.
+- Unit tests: `./gradlew testDebugUnitTest` on JDK 21; `CHECK_LINKS=1` adds the network link checks.
 
 ## Device installs and app-data backup
 
