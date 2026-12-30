@@ -74,6 +74,8 @@ class ClipboardHistoryView @JvmOverloads constructor(
     private var searchQuery = ""
     private var searchShifted = false
     private var searchShiftLocked = false
+    private var searchSymbolsMode = false
+    private var searchSymbolsShifted = false
 
     lateinit var keyboardActionListener: KeyboardActionListener
     private lateinit var clipboardHistoryManager: ClipboardHistoryManager
@@ -343,6 +345,8 @@ class ClipboardHistoryView @JvmOverloads constructor(
     private fun startSearch() {
         searchShifted = false
         searchShiftLocked = false
+        searchSymbolsMode = false
+        searchSymbolsShifted = false
         val keyboard = buildSearchKeyboard() ?: return
         searching = true
         searchField.alpha = 1f
@@ -368,6 +372,8 @@ class ClipboardHistoryView @JvmOverloads constructor(
         searchQuery = ""
         searchShifted = false
         searchShiftLocked = false
+        searchSymbolsMode = false
+        searchSymbolsShifted = false
         if (this::searchField.isInitialized) {
             searchField.text = ""
             searchField.alpha = 0.8f
@@ -405,6 +411,8 @@ class ClipboardHistoryView @JvmOverloads constructor(
 
     private fun refreshSearchKeyboard() {
         val element = when {
+            searchSymbolsMode && searchSymbolsShifted -> KeyboardElement.SYMBOLS_SHIFTED
+            searchSymbolsMode -> KeyboardElement.SYMBOLS
             searchShiftLocked -> KeyboardElement.ALPHABET_SHIFT_LOCKED
             searchShifted -> KeyboardElement.ALPHABET_MANUAL_SHIFTED
             else -> KeyboardElement.ALPHABET
@@ -414,6 +422,11 @@ class ClipboardHistoryView @JvmOverloads constructor(
     }
 
     private fun toggleSearchShift() {
+        if (searchSymbolsMode) {
+            searchSymbolsShifted = !searchSymbolsShifted
+            refreshSearchKeyboard()
+            return
+        }
         when {
             searchShiftLocked -> {
                 searchShiftLocked = false
@@ -425,7 +438,18 @@ class ClipboardHistoryView @JvmOverloads constructor(
         refreshSearchKeyboard()
     }
 
+    private fun toggleSearchSymbols() {
+        if (searchSymbolsMode) {
+            searchSymbolsMode = false
+            searchSymbolsShifted = false
+        } else {
+            searchSymbolsMode = true
+        }
+        refreshSearchKeyboard()
+    }
+
     private fun unshiftSearchKeyboardAfterInput() {
+        if (searchSymbolsMode) return
         if (searchShifted && !searchShiftLocked) {
             searchShifted = false
             refreshSearchKeyboard()
@@ -451,6 +475,7 @@ class ClipboardHistoryView @JvmOverloads constructor(
                 primaryCode == KeyCode.DELETE -> deleteLastSearchChar()
                 primaryCode == '\n'.code -> finishSearch()
                 primaryCode == KeyCode.SHIFT -> toggleSearchShift()
+                primaryCode == KeyCode.SYMBOL_ALPHA -> toggleSearchSymbols()
                 primaryCode >= ' '.code -> {
                     appendSearch(String(Character.toChars(primaryCode)))
                     unshiftSearchKeyboardAfterInput()

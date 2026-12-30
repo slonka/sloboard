@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import helium314.keyboard.latin.ClipboardHistoryEntry
+import helium314.keyboard.latin.ClipboardSearch
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.database.ClipboardDao
 import java.io.File
@@ -129,12 +130,8 @@ class HistoryPanel(
         show()
     }
 
-    private fun matches(entry: ClipboardHistoryEntry): Boolean {
-        if (term.isBlank()) return true
-        val ignoreCase = !caseSensitive
-        return entry.text?.contains(term, ignoreCase) == true ||
-            entry.mimeTypes?.any { it.contains(term, ignoreCase) } == true
-    }
+    private fun matches(entry: ClipboardHistoryEntry): Boolean =
+        ClipboardSearch.matches(entry.text, entry.mimeTypes, term, caseSensitive)
 
     private fun copyAgain(entry: ClipboardHistoryEntry) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -199,7 +196,9 @@ class HistoryPanel(
                     thumb.setImageBitmap(null)
                     thumb.visibility = View.GONE
                     preview.visibility = View.VISIBLE
-                    preview.text = entry.text
+                    preview.text = entry.text?.let {
+                        ClipboardSearch.highlight(it, this@HistoryPanel.term, this@HistoryPanel.caseSensitive, 0xFF4FC3F7.toInt())
+                    }
                 }
                 copy.setOnClickListener { onCopy(entry) }
                 delete.setOnClickListener { onDelete(entry) }

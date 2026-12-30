@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import helium314.keyboard.latin.ClipboardHistoryEntry
 import helium314.keyboard.latin.ClipboardHistoryManager
+import helium314.keyboard.latin.ClipboardSearch
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.common.ColorType
 import helium314.keyboard.latin.settings.Settings
@@ -63,10 +64,8 @@ class ClipboardAdapter(
         val manager = clipboardHistoryManager ?: return emptyList()
         val entries = (0 until manager.getHistorySize()).mapNotNull { manager.getHistoryEntry(it) }
         if (searchQuery.isEmpty()) return entries
-        val ignoreCase = !caseSensitive
         return entries.filter { entry ->
-            entry.text?.contains(searchQuery, ignoreCase) == true ||
-                entry.mimeTypes?.any { it.contains(searchQuery, ignoreCase) } == true
+            ClipboardSearch.matches(entry.text, entry.mimeTypes, searchQuery, caseSensitive)
         }
     }
 
@@ -79,6 +78,8 @@ class ClipboardAdapter(
         currentEntries = visibleEntries()
         return currentEntries.size
     }
+
+    private fun highlightColor(): Int = Settings.getValues().mColors.get(ColorType.SUGGESTION_TYPED_WORD)
 
     inner class ViewHolder(
             view: View
@@ -126,8 +127,15 @@ class ClipboardAdapter(
             itemView.tag = historyEntry.id
             if (historyEntry.filename != null) {
                 historyEntry.setImageAndDescription(contentImageView, contentTextView)
+                val shownText = contentTextView.text
+                if (!shownText.isNullOrEmpty() && searchQuery.isNotEmpty())
+                    contentTextView.text = ClipboardSearch.highlight(shownText.toString(), searchQuery, caseSensitive, highlightColor(), shownText.length)
+            } else if (searchQuery.isEmpty()) {
+                contentTextView.text = historyEntry.text?.take(1000)
             } else {
-                contentTextView.text = historyEntry.text?.take(1000) // truncate displayed text for performance reasons
+                contentTextView.text = historyEntry.text?.let {
+                    ClipboardSearch.highlight(it, searchQuery, caseSensitive, highlightColor(), 1000)
+                }
             }
             pinnedIconView.visibility = if (historyEntry.isPinned) View.VISIBLE else View.GONE
             contentImageView.visibility = if (historyEntry.filename != null) View.VISIBLE else View.GONE
