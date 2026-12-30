@@ -43,9 +43,10 @@
 
         <ImageButton
             android:id="@+id/screen_clip_delete"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
             android:layout_marginEnd="8dp"
+            android:layout_weight="1"
             android:background="@drawable/screen_clip_panel_chip"
             android:contentDescription="@string/delete"
             android:padding="9dp"
@@ -55,10 +56,13 @@
 
         <TextView
             android:id="@+id/screen_clip_copy"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_weight="1"
             android:background="@drawable/screen_clip_panel_chip"
-            android:paddingHorizontal="18dp"
+            android:gravity="center"
+            android:minHeight="36dp"
+            android:paddingHorizontal="8dp"
             android:paddingVertical="7dp"
             android:text="@string/screen_clip_action_copy"
             android:textColor="#4FC3F7"
