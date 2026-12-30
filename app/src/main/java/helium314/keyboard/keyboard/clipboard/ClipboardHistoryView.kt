@@ -5,16 +5,19 @@ package helium314.keyboard.keyboard.clipboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.CompoundButtonCompat
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import helium314.keyboard.event.HapticEvent
 import helium314.keyboard.keyboard.Keyboard
@@ -63,11 +66,14 @@ class ClipboardHistoryView @JvmOverloads constructor(
     private lateinit var clipboardAdapter: ClipboardAdapter
     private lateinit var searchField: TextView
     private lateinit var searchClose: ImageButton
+    private lateinit var searchCaseSensitive: CheckBox
     private lateinit var bottomRowKeyboard: MainKeyboardView
     private var mInsetsRetryPosted = false
     private var editorInfo: EditorInfo? = null
     private var searching = false
     private var searchQuery = ""
+    private var searchShifted = false
+    private var searchShiftLocked = false
 
     lateinit var keyboardActionListener: KeyboardActionListener
     private lateinit var clipboardHistoryManager: ClipboardHistoryManager
@@ -154,6 +160,13 @@ class ClipboardHistoryView @JvmOverloads constructor(
         searchClose = findViewById<ImageButton>(R.id.clipboard_search_close).apply {
             setColorFilter(colors.get(ColorType.KEY_ICON))
             setOnClickListener { endSearch() }
+        }
+        searchCaseSensitive = findViewById<CheckBox>(R.id.clipboard_search_case_sensitive).apply {
+            setTextColor(colors.get(ColorType.KEY_TEXT))
+            CompoundButtonCompat.setButtonTintList(this, ColorStateList.valueOf(colors.get(ColorType.KEY_TEXT)))
+            setOnCheckedChangeListener { _, checked ->
+                if (::clipboardAdapter.isInitialized) clipboardAdapter.caseSensitive = checked
+            }
         }
         val clipboardStrip = KeyboardSwitcher.getInstance().clipboardStrip!!
         getEnabledClipboardToolbarKeys(context.prefs()).forEach {
@@ -328,6 +341,8 @@ class ClipboardHistoryView @JvmOverloads constructor(
 
     /** Shows a compact keyboard below the list and lets the user type a filter into the search field. */
     private fun startSearch() {
+        searchShifted = false
+        searchShiftLocked = false
         val keyboard = buildSearchKeyboard() ?: return
         searching = true
         searchField.alpha = 1f
@@ -351,12 +366,18 @@ class ClipboardHistoryView @JvmOverloads constructor(
     private fun resetSearch() {
         searching = false
         searchQuery = ""
+        searchShifted = false
+        searchShiftLocked = false
         if (this::searchField.isInitialized) {
             searchField.text = ""
             searchField.alpha = 0.8f
         }
         if (this::searchClose.isInitialized) searchClose.visibility = View.GONE
-        if (this::clipboardAdapter.isInitialized) clipboardAdapter.searchQuery = ""
+        if (this::searchCaseSensitive.isInitialized) searchCaseSensitive.isChecked = false
+        if (this::clipboardAdapter.isInitialized) {
+            clipboardAdapter.searchQuery = ""
+            clipboardAdapter.caseSensitive = false
+        }
     }
 
     private fun appendSearch(text: String) {
@@ -372,15 +393,44 @@ class ClipboardHistoryView @JvmOverloads constructor(
         clipboardAdapter.searchQuery = searchQuery
     }
 
-    private fun buildSearchKeyboard(): Keyboard? = runCatching {
+    private fun buildSearchKeyboard(element: KeyboardElement = KeyboardElement.ALPHABET): Keyboard? = runCatching {
         val settings = Settings.getValues()
         val width = ResourceUtils.getKeyboardWidth(context, settings)
         val height = (ResourceUtils.getSecondaryKeyboardHeight(resources, settings) * SEARCH_KEYBOARD_HEIGHT_FRACTION).toInt()
         val builder = KeyboardLayoutSet.Builder(context, editorInfo, null)
         builder.setKeyboardGeometry(width, height)
         builder.setSubtype(RichInputMethodManager.getInstance().currentSubtype)
-        builder.build().getKeyboard(KeyboardElement.ALPHABET)
+        builder.build().getKeyboard(element)
     }.getOrNull()
+
+    private fun refreshSearchKeyboard() {
+        val element = when {
+            searchShiftLocked -> KeyboardElement.ALPHABET_SHIFT_LOCKED
+            searchShifted -> KeyboardElement.ALPHABET_MANUAL_SHIFTED
+            else -> KeyboardElement.ALPHABET
+        }
+        val keyboard = buildSearchKeyboard(element) ?: return
+        bottomRowKeyboard.setKeyboard(keyboard)
+    }
+
+    private fun toggleSearchShift() {
+        when {
+            searchShiftLocked -> {
+                searchShiftLocked = false
+                searchShifted = false
+            }
+            searchShifted -> searchShiftLocked = true
+            else -> searchShifted = true
+        }
+        refreshSearchKeyboard()
+    }
+
+    private fun unshiftSearchKeyboardAfterInput() {
+        if (searchShifted && !searchShiftLocked) {
+            searchShifted = false
+            refreshSearchKeyboard()
+        }
+    }
 
     private val searchKeyboardListener = object : KeyboardActionListener.Adapter() {
         override fun onPressKey(primaryCode: Int, repeatCount: Int, pointerCount: Int, hapticEvent: HapticEvent) {
@@ -393,13 +443,18 @@ class ClipboardHistoryView @JvmOverloads constructor(
 
         override fun onTextInput(text: String) {
             appendSearch(text)
+            unshiftSearchKeyboardAfterInput()
         }
 
         override fun onCodeInput(primaryCode: Int, x: Int, y: Int, isKeyRepeat: Boolean) {
             when {
                 primaryCode == KeyCode.DELETE -> deleteLastSearchChar()
                 primaryCode == '\n'.code -> finishSearch()
-                primaryCode >= ' '.code -> appendSearch(String(Character.toChars(primaryCode)))
+                primaryCode == KeyCode.SHIFT -> toggleSearchShift()
+                primaryCode >= ' '.code -> {
+                    appendSearch(String(Character.toChars(primaryCode)))
+                    unshiftSearchKeyboardAfterInput()
+                }
             }
         }
     }

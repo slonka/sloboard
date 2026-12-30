@@ -63,6 +63,16 @@
         android:textColor="#FFFFFF"
         android:textColorHint="#888888" />
 
+    <CheckBox
+        android:id="@+id/screen_clip_case_sensitive"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:buttonTint="#4FC3F7"
+        android:text="@string/screen_clip_search_case_sensitive"
+        android:textColor="#BBBBBB"
+        android:textSize="13sp" />
+
     <TextView
         android:id="@+id/screen_clip_empty"
         android:layout_width="match_parent"

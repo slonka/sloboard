@@ -91,6 +91,8 @@
     </plurals>
     <!-- Hint of the search field in the clipboard history -->
     <string name="screen_clip_search_hint">Search clipboard</string>
+    <!-- Toggle under the clipboard search, matching becomes case-sensitive when checked -->
+    <string name="screen_clip_search_case_sensitive">Case sensitive</string>
     <!-- Title of the floating clipboard history panel -->
     <string name="screen_clip_panel_title">Clipboard</string>
     <!-- Button in the floating clipboard history panel that starts a screen capture -->

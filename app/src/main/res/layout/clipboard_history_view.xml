@@ -43,6 +43,14 @@
             android:contentDescription="@string/screen_clip_action_close" />
     </LinearLayout>
 
+    <CheckBox
+        android:id="@+id/clipboard_search_case_sensitive"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:paddingStart="12dp"
+        android:text="@string/screen_clip_search_case_sensitive"
+        android:textSize="14sp" />
+
     <FrameLayout
         android:id="@+id/clipboard_list_container"
         android:layout_width="match_parent"

@@ -13,6 +13,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -42,6 +43,7 @@ class HistoryPanel(
     private val adapter = PanelAdapter(onCopy = { copyAgain(it) }, onDelete = { delete(it) })
     private val dao = ClipboardDao.getInstance(context)
     private var term = ""
+    private var caseSensitive = false
     private val empty: TextView
     private val density = resources.displayMetrics.density
 
@@ -87,6 +89,11 @@ class HistoryPanel(
             }
         })
 
+        findViewById<CheckBox>(R.id.screen_clip_case_sensitive).setOnCheckedChangeListener { _, checked ->
+            caseSensitive = checked
+            show()
+        }
+
         show()
     }
 
@@ -124,8 +131,9 @@ class HistoryPanel(
 
     private fun matches(entry: ClipboardHistoryEntry): Boolean {
         if (term.isBlank()) return true
-        return entry.text?.contains(term, ignoreCase = true) == true ||
-            entry.mimeTypes?.any { it.contains(term, ignoreCase = true) } == true
+        val ignoreCase = !caseSensitive
+        return entry.text?.contains(term, ignoreCase) == true ||
+            entry.mimeTypes?.any { it.contains(term, ignoreCase) } == true
     }
 
     private fun copyAgain(entry: ClipboardHistoryEntry) {

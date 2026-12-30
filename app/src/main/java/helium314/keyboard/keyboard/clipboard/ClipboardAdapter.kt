@@ -33,6 +33,12 @@ class ClipboardAdapter(
             notifyDataSetChanged()
         }
 
+    var caseSensitive: Boolean = false
+        set(value) {
+            field = value
+            notifyDataSetChanged()
+        }
+
     val isFiltered: Boolean get() = searchQuery.isNotEmpty()
 
     var pinnedIconResId = 0
@@ -57,9 +63,10 @@ class ClipboardAdapter(
         val manager = clipboardHistoryManager ?: return emptyList()
         val entries = (0 until manager.getHistorySize()).mapNotNull { manager.getHistoryEntry(it) }
         if (searchQuery.isEmpty()) return entries
+        val ignoreCase = !caseSensitive
         return entries.filter { entry ->
-            entry.text?.contains(searchQuery, ignoreCase = true) == true ||
-                entry.mimeTypes?.any { it.contains(searchQuery, ignoreCase = true) } == true
+            entry.text?.contains(searchQuery, ignoreCase) == true ||
+                entry.mimeTypes?.any { it.contains(searchQuery, ignoreCase) } == true
         }
     }
 
